@@ -74,7 +74,7 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     height: 1.4,
     stackable: false,
     clusterAffinity: 2,
-    materialRole: "wood",
+    materialRole: "metal",
   },
   {
     id: "bookshelf",

@@ -3,7 +3,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { CELL_SIZE, CHUNK_SIZE, CHUNK_WORLD_SIZE, PILLAR_SCALE } from "@/config/constants";
+import { CELL_SIZE, CHUNK_SIZE, CHUNK_WORLD_SIZE } from "@/config/constants";
 import { furnitureRegistry } from "@/engine/furniture/catalog";
 import {
   CELL_PILLAR,
@@ -15,34 +15,15 @@ import type { LevelProfile, LightingMode } from "@/engine/generation/levelProfil
 import { hashInts } from "@/engine/generation/rng";
 import { flickerFactor } from "@/engine/lighting/flicker";
 import { featureGeometry } from "./featureGeometry";
+import { fixtureGeometry } from "./fixtureGeometry";
 import { furnitureGeometry } from "./furnitureGeometry";
 import type { LevelMaterials } from "./levelMaterials";
+import { pillarGeometry, wallGeometry } from "./structureGeometry";
 
-// Shared unit geometries (flyweight) — instances scale them per use, so the
-// whole infinite world costs a handful of geometries total. Never disposed
-// per chunk.
-const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+// Shared geometries (flyweight), so the whole infinite world costs a handful
+// of geometries total. Never disposed per chunk.
 const UNIT_PLANE = new THREE.PlaneGeometry(1, 1);
-const LIGHT_PLANE = new THREE.PlaneGeometry(CELL_SIZE * 0.55, CELL_SIZE * 0.3);
-const CAGED_FIXTURE = new THREE.BoxGeometry(CELL_SIZE * 0.22, CELL_SIZE * 0.16, CELL_SIZE * 0.22);
-const EMERGENCY_FIXTURE = new THREE.ConeGeometry(CELL_SIZE * 0.09, CELL_SIZE * 0.12, 8);
-
-/**
- * Fixture shape per lighting mode — a plain lookup table (four inert data
- * rows), not a class hierarchy: one consumer, no behavior, so a strategy
- * object here would be pattern theater (PLAN-4 §7.4/D2). `none` is never
- * actually rendered (chunk.lights is always empty for it) but needs an entry
- * for the `Record`'s exhaustiveness.
- */
-const FIXTURE_SHAPES: Record<
-  LightingMode,
-  { geometry: THREE.BufferGeometry; offsetY: number; rotX: number }
-> = {
-  fluorescentPanels: { geometry: LIGHT_PLANE, offsetY: -0.02, rotX: Math.PI / 2 },
-  cagedIndustrial: { geometry: CAGED_FIXTURE, offsetY: -0.09, rotX: 0 },
-  emergencyOnly: { geometry: EMERGENCY_FIXTURE, offsetY: -0.08, rotX: Math.PI },
-  none: { geometry: LIGHT_PLANE, offsetY: -0.02, rotX: Math.PI / 2 },
-};
+const SHADOW_PLANE = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 
 /** Per-fixture flicker (§7.3) is worth the update cost only where fixtures visibly stutter/sag. */
 const PER_FIXTURE_FLICKER_MODES: ReadonlySet<LightingMode> = new Set([
@@ -78,16 +59,17 @@ const compose = (
 
 const buildPlacements = (
   chunk: ChunkData,
-  profile: Pick<LevelProfile, "ceilingHeight" | "lighting">,
+  profile: Pick<LevelProfile, "ceilingHeight">,
 ): {
   walls: InstancePlacement;
   pillars: InstancePlacement;
   lights: InstancePlacement;
   lightSeeds: number[];
   furniture: Map<string, InstancePlacement>;
+  shadows: InstancePlacement;
   features: Map<FeatureKind, InstancePlacement>;
 } => {
-  const { ceilingHeight, lighting } = profile;
+  const { ceilingHeight } = profile;
   const walls: THREE.Matrix4[] = [];
   const pillars: THREE.Matrix4[] = [];
   const lights: THREE.Matrix4[] = [];
@@ -101,35 +83,24 @@ const buildPlacements = (
       const worldX = originX + (x + 0.5) * CELL_SIZE;
       const worldZ = originZ + (z + 0.5) * CELL_SIZE;
       if (cell === CELL_WALL) {
-        walls.push(compose(worldX, ceilingHeight / 2, worldZ, CELL_SIZE, ceilingHeight, CELL_SIZE));
+        walls.push(compose(worldX, 0, worldZ, 1, 1, 1));
       } else if (cell === CELL_PILLAR) {
-        pillars.push(
-          compose(
-            worldX,
-            ceilingHeight / 2,
-            worldZ,
-            CELL_SIZE * PILLAR_SCALE,
-            ceilingHeight,
-            CELL_SIZE * PILLAR_SCALE,
-          ),
-        );
+        pillars.push(compose(worldX, 0, worldZ, 1, 1, 1));
       }
     }
   }
 
-  const fixture = FIXTURE_SHAPES[lighting];
   for (const idx of chunk.lights) {
     const x = idx % CHUNK_SIZE;
     const z = (idx - x) / CHUNK_SIZE;
     lights.push(
       compose(
         originX + (x + 0.5) * CELL_SIZE,
-        ceilingHeight + fixture.offsetY,
+        ceilingHeight,
         originZ + (z + 0.5) * CELL_SIZE,
         1,
         1,
         1,
-        fixture.rotX,
       ),
     );
     lightSeeds.push(hashInts(chunk.cx, chunk.cz, idx));
@@ -138,7 +109,15 @@ const buildPlacements = (
   // Furniture: geometries are already true-size, so scale stays 1 and the
   // instance matrix carries only the placement position and yaw.
   const furniture = new Map<string, InstancePlacement>();
+  const shadows: THREE.Matrix4[] = [];
   for (const piece of chunk.furniture) {
+    const def = furnitureRegistry.get(piece.defId);
+    // Only floor-standing pieces darken the floor; stacked ones do not.
+    if (def && piece.y === 0) {
+      shadows.push(
+        compose(piece.x, 0.002, piece.z, def.halfX * 2.5, 1, def.halfZ * 2.5, 0, piece.yaw),
+      );
+    }
     let group = furniture.get(piece.defId);
     if (!group) {
       group = { matrices: [] };
@@ -171,6 +150,7 @@ const buildPlacements = (
     lights: { matrices: lights },
     lightSeeds,
     furniture,
+    shadows: { matrices: shadows },
     features,
   };
 };
@@ -280,7 +260,7 @@ const FURNITURE_MATERIAL_KEY: Record<string, keyof LevelMaterials> = {
 const FEATURE_MATERIAL_KEY: Record<FeatureKind, keyof LevelMaterials> = {
   doorway: "doorFrame",
   wallBreach: "breach",
-  ceilingOpening: "voidDark",
+  ceilingOpening: "ceilingDamage",
   ceilingRun: "furnitureMetal",
 };
 
@@ -298,7 +278,7 @@ export interface ChunkMeshProps {
  */
 export function ChunkMesh({ chunk, profile, materials }: ChunkMeshProps) {
   const placements = useMemo(() => buildPlacements(chunk, profile), [chunk, profile]);
-  const fixture = FIXTURE_SHAPES[profile.lighting];
+  const { surfaceStyle, ceilingHeight } = profile;
 
   const centerX = (chunk.cx + 0.5) * CHUNK_WORLD_SIZE;
   const centerZ = (chunk.cz + 0.5) * CHUNK_WORLD_SIZE;
@@ -321,10 +301,23 @@ export function ChunkMesh({ chunk, profile, materials }: ChunkMeshProps) {
         scale={[CHUNK_WORLD_SIZE, CHUNK_WORLD_SIZE, 1]}
         dispose={null}
       />
-      <Instances geometry={UNIT_BOX} material={materials.wall} placement={placements.walls} />
-      <Instances geometry={UNIT_BOX} material={materials.wall} placement={placements.pillars} />
+      <Instances
+        geometry={wallGeometry(surfaceStyle, ceilingHeight)}
+        material={materials.wall}
+        placement={placements.walls}
+      />
+      <Instances
+        geometry={pillarGeometry(surfaceStyle, ceilingHeight)}
+        material={materials.wall}
+        placement={placements.pillars}
+      />
+      <Instances
+        geometry={SHADOW_PLANE}
+        material={materials.contactShadow}
+        placement={placements.shadows}
+      />
       <LightFixtureInstances
-        geometry={fixture.geometry}
+        geometry={fixtureGeometry(profile.lighting)}
         material={materials.lightFixture}
         placement={placements.lights}
         seeds={placements.lightSeeds}

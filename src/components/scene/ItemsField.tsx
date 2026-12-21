@@ -7,32 +7,7 @@ import type { ChunkData } from "@/engine/generation/chunk";
 import { spawnKey, spawnWorldPosition } from "@/engine/generation/spawnFilter";
 import { activeItemSpawns } from "@/engine/items";
 import { useCollectedStore } from "@/state/collectedStore";
-
-// One shared geometry/material per item type for the whole game (flyweight,
-// same rule as walls/pillars/furniture) — never disposed per chunk.
-const ITEM_GEOMETRIES: Record<string, THREE.BufferGeometry> = {
-  adrenaline: new THREE.SphereGeometry(0.16, 12, 12),
-  bandage: new THREE.BoxGeometry(0.26, 0.1, 0.18),
-  flashlight: new THREE.CylinderGeometry(0.055, 0.075, 0.3, 10),
-};
-
-const ITEM_MATERIALS: Record<string, THREE.Material> = {
-  adrenaline: new THREE.MeshStandardMaterial({
-    color: "#d94b4b",
-    emissive: "#d94b4b",
-    emissiveIntensity: 0.65,
-  }),
-  bandage: new THREE.MeshStandardMaterial({
-    color: "#e8e2c8",
-    emissive: "#e8e2c8",
-    emissiveIntensity: 0.25,
-  }),
-  flashlight: new THREE.MeshStandardMaterial({
-    color: "#c9b34a",
-    emissive: "#c9b34a",
-    emissiveIntensity: 0.5,
-  }),
-};
+import { ITEM_MATERIALS, itemGeometry } from "./itemGeometry";
 
 const BOB_HEIGHT = 0.9;
 
@@ -50,7 +25,7 @@ function ItemPickup({ defId, x, z }: { defId: string; x: number; z: number }) {
     mesh.rotation.y = t * 0.8;
   });
 
-  const geometry = ITEM_GEOMETRIES[defId];
+  const geometry = itemGeometry(defId);
   const material = ITEM_MATERIALS[defId];
   if (!geometry || !material) return null;
 

@@ -10,6 +10,8 @@ import { entityGeometry, entityMaterial, ENTITY_APPEARANCE_IDS } from "./entityG
 
 const scratchPosition = new THREE.Vector3();
 const scratchQuaternion = new THREE.Quaternion();
+const UP = new THREE.Vector3(0, 1, 0);
+const FLYERS: ReadonlySet<string> = new Set(["deathmoth", "caveDweller"]);
 const scratchScale = new THREE.Vector3(1, 1, 1);
 const scratchMatrix = new THREE.Matrix4();
 
@@ -31,18 +33,40 @@ export interface EntitiesFieldProps {
 export function EntitiesField({ entities }: EntitiesFieldProps) {
   const meshRefs = useRef(new Map<string, THREE.InstancedMesh>());
 
-  useFrame(() => {
+  // Last seen position and heading per entity: the simulation has no facing,
+  // so creatures turn toward wherever they last moved (a frozen stalker keeps its pose).
+  const headings = useRef(new Map<string, { x: number; z: number; yaw: number }>());
+
+  useFrame(({ camera, clock }) => {
     const counts = new Map<string, number>();
-    for (const [, entity] of entities.entries()) {
+    for (const [key, entity] of entities.entries()) {
       const appearanceId = appearanceIdFor(entity.definitionId);
       const mesh = meshRefs.current.get(appearanceId);
       if (!mesh) continue;
       const i = counts.get(appearanceId) ?? 0;
       if (i >= MAX_ACTIVE_ENTITIES) continue;
-      scratchPosition.set(entity.x, 0, entity.z);
+      let heading = headings.current.get(key);
+      if (!heading) {
+        const yaw = Math.atan2(camera.position.x - entity.x, camera.position.z - entity.z);
+        heading = { x: entity.x, z: entity.z, yaw };
+        headings.current.set(key, heading);
+      }
+      const dx = entity.x - heading.x;
+      const dz = entity.z - heading.z;
+      if (dx * dx + dz * dz > 0.0004) {
+        heading.yaw = Math.atan2(dx, dz);
+        heading.x = entity.x;
+        heading.z = entity.z;
+      }
+      const hover = FLYERS.has(appearanceId) ? 0.45 + Math.sin(clock.elapsedTime * 3 + i) * 0.1 : 0;
+      scratchPosition.set(entity.x, hover, entity.z);
+      scratchQuaternion.setFromAxisAngle(UP, heading.yaw);
       scratchMatrix.compose(scratchPosition, scratchQuaternion, scratchScale);
       mesh.setMatrixAt(i, scratchMatrix);
       counts.set(appearanceId, i + 1);
+    }
+    for (const key of headings.current.keys()) {
+      if (!entities.has(key)) headings.current.delete(key);
     }
     for (const appearanceId of ENTITY_APPEARANCE_IDS) {
       const mesh = meshRefs.current.get(appearanceId);
